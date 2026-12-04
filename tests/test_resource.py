@@ -78,8 +78,13 @@ class TestResourceStoreResult:
 
         r = ZeroDBResource(api_key="k", project_id="p")
         r.store_result({"x": 1})
+        # core#11353: real route is project-scoped POST
+        # .../database/tables/{table_name}/rows -- the table name lives in
+        # the URL, not in a "table" body field.
+        url = session.post.call_args[0][0]
+        assert url == "https://api.ainative.studio/api/v1/projects/p/database/tables/dagster_results/rows"
         body = session.post.call_args[1]["json"]
-        assert body["table"] == "dagster_results"
+        assert body["row_data"] == {"x": 1}
 
 
 class TestResourceQueryTable:
@@ -88,7 +93,7 @@ class TestResourceQueryTable:
         session = MagicMock()
         MockSession.return_value = session
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rows": [{"id": 1}, {"id": 2}]}
+        mock_resp.json.return_value = {"data": [{"row_data": {"id": 1}}, {"row_data": {"id": 2}}]}
         mock_resp.raise_for_status = MagicMock()
         session.post.return_value = mock_resp
 
@@ -96,12 +101,20 @@ class TestResourceQueryTable:
         rows = r.query_table("my_table", filters=[{"column": "id", "op": "eq", "value": 1}])
         assert len(rows) == 2
 
+        # core#11353: real route is project-scoped POST
+        # .../database/tables/{table_name}/query with a MongoDB-style
+        # `filter` dict -- there is no flat /api/v1/public/tables/query route.
+        url = session.post.call_args[0][0]
+        assert url == "https://api.ainative.studio/api/v1/projects/p/database/tables/my_table/query"
+        body = session.post.call_args[1]["json"]
+        assert body["filter"] == {"id": {"$eq": 1}}
+
     @patch("zerodb_dagster.resource.requests.Session")
-    def test_query_table_data_fallback(self, MockSession):
+    def test_query_table_unwraps_row_data(self, MockSession):
         session = MagicMock()
         MockSession.return_value = session
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"data": [{"id": 3}]}
+        mock_resp.json.return_value = {"data": [{"row_data": {"id": 3}}]}
         mock_resp.raise_for_status = MagicMock()
         session.post.return_value = mock_resp
 
@@ -114,7 +127,7 @@ class TestResourceQueryTable:
         session = MagicMock()
         MockSession.return_value = session
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rows": []}
+        mock_resp.json.return_value = {"data": []}
         mock_resp.raise_for_status = MagicMock()
         session.post.return_value = mock_resp
 

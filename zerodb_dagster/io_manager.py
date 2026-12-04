@@ -112,9 +112,12 @@ class ZeroDBIOManager:
             "content_type": content_type,
         }
 
+        # core#11353: the real API is project-scoped and has no flat
+        # /api/v1/public/tables/insert route -- rows are created via
+        # POST .../database/tables/{table_name}/rows with {"row_data": {...}}.
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/insert",
-            json={"table": self._table, "rows": [row]},
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/rows",
+            json={"row_data": row},
         )
         resp.raise_for_status()
         logger.info("Stored output for asset '%s' in table '%s'", asset_key, self._table)
@@ -134,25 +137,28 @@ class ZeroDBIOManager:
         """
         asset_key = self._get_asset_key(context)
 
+        # core#11353: real query route is project-scoped POST
+        # .../database/tables/{table_name}/query with a MongoDB-style
+        # `filter` (not `filters`), and returns rows under `data` with each
+        # row's payload nested under `row_data` (not top-level `content`).
         body = {
-            "table": self._table,
-            "filters": [{"column": "asset_key", "op": "eq", "value": asset_key}],
+            "filter": {"asset_key": {"$eq": asset_key}},
             "limit": 1,
         }
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
             json=body,
         )
         resp.raise_for_status()
         result = resp.json()
 
-        rows = result.get("rows", result.get("data", []))
+        rows = result.get("data", [])
         if not rows:
             logger.warning("No data found for asset '%s'", asset_key)
             return None
 
-        row = rows[0]
+        row = rows[0].get("row_data", rows[0])
         raw = row.get("content", "")
         content_type = row.get("content_type", "str")
 
@@ -173,12 +179,12 @@ class ZeroDBIOManager:
         Returns:
             dict with deletion result.
         """
-        resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/delete",
-            json={
-                "table": self._table,
-                "filters": [{"column": "asset_key", "op": "eq", "value": asset_key}],
-            },
+        # core#11353: real delete route is project-scoped DELETE
+        # .../database/tables/{table_name}/rows/bulk with a MongoDB-style
+        # `filter` (there is no flat /api/v1/public/tables/delete route).
+        resp = self._session.delete(
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/rows/bulk",
+            json={"filter": {"asset_key": {"$eq": asset_key}}},
         )
         resp.raise_for_status()
         return resp.json()
@@ -192,13 +198,13 @@ class ZeroDBIOManager:
         Returns:
             list of asset key strings.
         """
-        body = {"table": self._table, "limit": limit}
+        body = {"limit": limit}
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
             json=body,
         )
         resp.raise_for_status()
         result = resp.json()
-        rows = result.get("rows", result.get("data", []))
-        return [row.get("asset_key", "") for row in rows]
+        rows = result.get("data", [])
+        return [row.get("row_data", row).get("asset_key", "") for row in rows]

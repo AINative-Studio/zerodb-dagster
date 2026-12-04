@@ -133,7 +133,12 @@ class ZeroDBSensor:
             "X-Project-ID": self._project_id,
         })
 
-        self._events_url = f"{self._base_url}/api/v1/public/events"
+        # core#11353: the real events route is project-scoped -- the flat
+        # /api/v1/public/events route (and a /stream sub-path that never
+        # existed on any route) 404 against the live API.
+        self._events_url = (
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/events"
+        )
 
     @property
     def event_type(self):
@@ -181,25 +186,35 @@ class ZeroDBSensor:
         Returns:
             list of ZeroDBEvent objects.
         """
+        # core#11353: the real list-events route is project-scoped, has no
+        # /stream sub-path, and filters by `topic` (not `event_type`) with
+        # no server-side "after a cursor" param -- it returns the most
+        # recent `limit` events for the topic, newest filtering done here.
+        # The response is a flat JSON array of event objects (no "events"
+        # wrapper), each shaped like {"event_id", "topic", "event_payload",
+        # "published_at", ...} rather than {"event_type", "data"}.
         params = {
-            "event_type": self._event_type,
+            "topic": self._event_type,
             "limit": self._batch_size,
         }
-        if self._last_event_id:
-            params["after"] = self._last_event_id
 
         try:
-            resp = self._session.get(f"{self._events_url}/stream", params=params)
+            resp = self._session.get(self._events_url, params=params)
             resp.raise_for_status()
             result = resp.json()
 
             if isinstance(result, list):
                 events_raw = result
             else:
-                events_raw = result.get("events", [])
+                events_raw = result.get("events", result.get("data", []))
+
             parsed = []
             for raw in events_raw:
-                event = ZeroDBEvent.from_dict(raw)
+                normalized = dict(raw)
+                normalized.setdefault("event_type", raw.get("topic", raw.get("event_type", "")))
+                normalized.setdefault("data", raw.get("event_payload", raw.get("data", {})))
+                normalized.setdefault("timestamp", raw.get("published_at", raw.get("timestamp", "")))
+                event = ZeroDBEvent.from_dict(normalized)
                 parsed.append(event)
                 if event.event_id:
                     self._last_event_id = event.event_id

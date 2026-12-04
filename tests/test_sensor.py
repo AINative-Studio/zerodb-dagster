@@ -200,8 +200,25 @@ class TestPolling:
         assert len(events) == 1
         assert events[0].event_id == "e-list"
 
-    def test_poll_sends_after_param(self, sensor, mock_session):
-        sensor._last_event_id = "prev-cursor"
+    def test_poll_uses_project_scoped_url(self, sensor, mock_session):
+        """core#11353: the real events route is project-scoped and has no
+        /stream sub-path -- /api/v1/public/events/stream 404s."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"events": []}
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.get.return_value = mock_resp
+
+        sensor.poll()
+        url = mock_session.get.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project"
+            "/database/events"
+        )
+        assert "/api/v1/public/events" not in url
+        assert "/stream" not in url
+
+    def test_poll_sends_topic_param(self, sensor, mock_session):
+        """core#11353: the real route filters by `topic`, not `event_type`."""
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"events": []}
         mock_resp.raise_for_status = MagicMock()
@@ -209,7 +226,31 @@ class TestPolling:
 
         sensor.poll()
         params = mock_session.get.call_args[1]["params"]
-        assert params["after"] == "prev-cursor"
+        assert params["topic"] == "zerodb.table.row_inserted"
+        assert "event_type" not in params
+
+    def test_poll_normalizes_real_event_shape(self, sensor, mock_session):
+        """core#11353: real events come back as {topic, event_payload,
+        published_at, event_id} (EventResponse), not {event_type, data,
+        timestamp} -- poll() must normalize so existing handlers keep
+        working unchanged."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [
+            {
+                "event_id": "evt-real",
+                "topic": "zerodb.table.row_inserted",
+                "event_payload": {"row": {"id": 1}},
+                "published_at": "2026-06-10T00:00:00Z",
+            }
+        ]
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.get.return_value = mock_resp
+
+        events = sensor.poll()
+        assert len(events) == 1
+        assert events[0].event_id == "evt-real"
+        assert events[0].event_type == "zerodb.table.row_inserted"
+        assert events[0].data == {"row": {"id": 1}}
 
     def test_poll_multiple_updates_cursor_to_last(self, sensor, mock_session):
         mock_resp = MagicMock()

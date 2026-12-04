@@ -103,67 +103,71 @@ class TestGetAssetKey:
 class TestHandleOutput:
     def test_handle_dict(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"inserted": 1}
+        mock_resp.json.return_value = {"row_id": "r1"}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 
         ctx = _make_context(asset_key=_make_asset_key(["my_asset"]))
         result = io_mgr.handle_output(ctx, {"status": "done", "count": 42})
-        assert result == {"inserted": 1}
+        assert result == {"row_id": "r1"}
 
+        # core#11353: must POST to the project-scoped rows route, not the
+        # flat /api/v1/public/tables/insert route that does not exist.
+        url = mock_session.post.call_args[0][0]
+        assert url == "https://api.ainative.studio/api/v1/projects/test-project/database/tables/dagster_io/rows"
         body = mock_session.post.call_args[1]["json"]
-        assert body["table"] == "dagster_io"
-        assert body["rows"][0]["asset_key"] == "my_asset"
-        assert json.loads(body["rows"][0]["content"]) == {"status": "done", "count": 42}
-        assert body["rows"][0]["content_type"] == "dict"
+        row = body["row_data"]
+        assert row["asset_key"] == "my_asset"
+        assert json.loads(row["content"]) == {"status": "done", "count": 42}
+        assert row["content_type"] == "dict"
 
     def test_handle_string(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"inserted": 1}
+        mock_resp.json.return_value = {"row_id": "r1"}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 
         ctx = _make_context(asset_key=_make_asset_key(["text_asset"]))
         io_mgr.handle_output(ctx, "hello world")
-        body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "hello world"
-        assert body["rows"][0]["content_type"] == "str"
+        row = mock_session.post.call_args[1]["json"]["row_data"]
+        assert row["content"] == "hello world"
+        assert row["content_type"] == "str"
 
     def test_handle_bytes(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"inserted": 1}
+        mock_resp.json.return_value = {"row_id": "r1"}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 
         ctx = _make_context(asset_key=_make_asset_key(["bin"]))
         io_mgr.handle_output(ctx, b"raw data")
-        body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "raw data"
-        assert body["rows"][0]["content_type"] == "bytes"
+        row = mock_session.post.call_args[1]["json"]["row_data"]
+        assert row["content"] == "raw data"
+        assert row["content_type"] == "bytes"
 
     def test_handle_list(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"inserted": 1}
+        mock_resp.json.return_value = {"row_id": "r1"}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 
         ctx = _make_context(asset_key=_make_asset_key(["list_asset"]))
         io_mgr.handle_output(ctx, [1, 2, 3])
-        body = mock_session.post.call_args[1]["json"]
-        assert json.loads(body["rows"][0]["content"]) == [1, 2, 3]
-        assert body["rows"][0]["content_type"] == "list"
+        row = mock_session.post.call_args[1]["json"]["row_data"]
+        assert json.loads(row["content"]) == [1, 2, 3]
+        assert row["content_type"] == "list"
 
     def test_handle_int(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"inserted": 1}
+        mock_resp.json.return_value = {"row_id": "r1"}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 
         ctx = _make_context(asset_key=_make_asset_key(["num"]))
         io_mgr.handle_output(ctx, 42)
-        body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "42"
-        assert body["rows"][0]["content_type"] == "int"
+        row = mock_session.post.call_args[1]["json"]["row_data"]
+        assert row["content"] == "42"
+        assert row["content_type"] == "int"
 
     def test_handle_raises_on_http_error(self, io_mgr, mock_session):
         import requests
@@ -181,10 +185,14 @@ class TestHandleOutput:
 # ---------------------------------------------------------------------------
 
 class TestLoadInput:
+    """load_input now queries the project-scoped
+    .../database/tables/{table}/query route (core#11353) and reads each
+    row's payload from `row_data` (not top-level `content`)."""
+
     def test_load_dict(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "a", "content": '{"status": "done"}', "content_type": "dict"}]
+            "data": [{"row_data": {"asset_key": "a", "content": '{"status": "done"}', "content_type": "dict"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -193,10 +201,15 @@ class TestLoadInput:
         result = io_mgr.load_input(ctx)
         assert result == {"status": "done"}
 
+        url = mock_session.post.call_args[0][0]
+        assert url == "https://api.ainative.studio/api/v1/projects/test-project/database/tables/dagster_io/query"
+        body = mock_session.post.call_args[1]["json"]
+        assert body["filter"] == {"asset_key": {"$eq": "a"}}
+
     def test_load_list(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "b", "content": "[1,2]", "content_type": "list"}]
+            "data": [{"row_data": {"asset_key": "b", "content": "[1,2]", "content_type": "list"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -207,7 +220,7 @@ class TestLoadInput:
     def test_load_string(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "c", "content": "hello", "content_type": "str"}]
+            "data": [{"row_data": {"asset_key": "c", "content": "hello", "content_type": "str"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -217,28 +230,17 @@ class TestLoadInput:
 
     def test_load_not_found(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rows": []}
+        mock_resp.json.return_value = {"data": []}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 
         ctx = _make_context(asset_key=_make_asset_key(["missing"]))
         assert io_mgr.load_input(ctx) is None
 
-    def test_load_data_key_fallback(self, io_mgr, mock_session):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {
-            "data": [{"asset_key": "d", "content": "42", "content_type": "int"}]
-        }
-        mock_resp.raise_for_status = MagicMock()
-        mock_session.post.return_value = mock_resp
-
-        ctx = _make_context(asset_key=_make_asset_key(["d"]))
-        assert io_mgr.load_input(ctx) == 42
-
     def test_load_invalid_json_returns_raw(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "e", "content": "bad{json", "content_type": "dict"}]
+            "data": [{"row_data": {"asset_key": "e", "content": "bad{json", "content_type": "dict"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -249,7 +251,7 @@ class TestLoadInput:
     def test_load_bool(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "f", "content": "true", "content_type": "bool"}]
+            "data": [{"row_data": {"asset_key": "f", "content": "true", "content_type": "bool"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -260,7 +262,7 @@ class TestLoadInput:
     def test_load_float(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "g", "content": "3.14", "content_type": "float"}]
+            "data": [{"row_data": {"asset_key": "g", "content": "3.14", "content_type": "float"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -276,14 +278,19 @@ class TestLoadInput:
 class TestDeleteAsset:
     def test_delete(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"deleted": 1}
+        mock_resp.json.return_value = {"deleted_count": 1}
         mock_resp.raise_for_status = MagicMock()
-        mock_session.post.return_value = mock_resp
+        mock_session.delete.return_value = mock_resp
 
         result = io_mgr.delete_asset("my_asset")
-        assert result == {"deleted": 1}
-        body = mock_session.post.call_args[1]["json"]
-        assert body["filters"][0]["value"] == "my_asset"
+        assert result == {"deleted_count": 1}
+
+        # core#11353: must DELETE the project-scoped rows/bulk route, not
+        # the flat /api/v1/public/tables/delete route that does not exist.
+        url = mock_session.delete.call_args[0][0]
+        assert url == "https://api.ainative.studio/api/v1/projects/test-project/database/tables/dagster_io/rows/bulk"
+        body = mock_session.delete.call_args[1]["json"]
+        assert body["filter"] == {"asset_key": {"$eq": "my_asset"}}
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +301,7 @@ class TestListAssets:
     def test_list(self, io_mgr, mock_session):
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
-            "rows": [{"asset_key": "a"}, {"asset_key": "b"}]
+            "data": [{"row_data": {"asset_key": "a"}}, {"row_data": {"asset_key": "b"}}]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -304,7 +311,7 @@ class TestListAssets:
 
     def test_list_empty(self, io_mgr, mock_session):
         mock_resp = MagicMock()
-        mock_resp.json.return_value = {"rows": []}
+        mock_resp.json.return_value = {"data": []}
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
 

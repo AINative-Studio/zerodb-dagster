@@ -84,10 +84,13 @@ class ZeroDBResource:
         row = dict(data)
         row.update(kwargs)
 
+        # core#11353: real route is project-scoped POST
+        # .../database/tables/{table_name}/rows with {"row_data": {...}} --
+        # there is no flat /api/v1/public/tables/insert route.
         session = self.get_client()
         resp = session.post(
-            f"{self._base_url}/api/v1/public/tables/insert",
-            json={"table": table, "rows": [row]},
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{table}/rows",
+            json={"row_data": row},
         )
         resp.raise_for_status()
         return resp.json()
@@ -97,21 +100,32 @@ class ZeroDBResource:
 
         Args:
             table: Table name.
-            filters: List of filter dicts.
+            filters: List of {"column": ..., "op": "eq", "value": ...} dicts
+                (only equality filters are translated; non-equality ops are
+                ignored since the underlying API's MongoDB-style operators
+                are not addressed by this fix).
             limit: Max rows.
 
         Returns:
-            list of row dicts.
+            list of row dicts (each row's `row_data`, matching what was
+            written by `store_result`).
         """
-        body = {"table": table, "limit": limit}
+        # core#11353: real route is project-scoped POST
+        # .../database/tables/{table_name}/query with a MongoDB-style
+        # `filter` dict -- there is no flat /api/v1/public/tables/query route.
+        body = {"limit": limit}
         if filters:
-            body["filters"] = filters
+            body["filter"] = {
+                f["column"]: {"$eq": f["value"]}
+                for f in filters
+                if f.get("op", "eq") == "eq"
+            }
 
         session = self.get_client()
         resp = session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{table}/query",
             json=body,
         )
         resp.raise_for_status()
         result = resp.json()
-        return result.get("rows", result.get("data", []))
+        return [row.get("row_data", row) for row in result.get("data", [])]
