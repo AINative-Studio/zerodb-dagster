@@ -67,6 +67,13 @@ class TestResourceStoreResult:
         result = r.store_result({"status": "done"}, table="custom_table")
         assert result == {"inserted": 1}
 
+        url = session.post.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/p/database/"
+            "tables/custom_table/rows"
+        )
+        assert "/api/v1/public/" not in url
+
     @patch("zerodb_dagster.resource.requests.Session")
     def test_store_result_default_table(self, MockSession):
         session = MagicMock()
@@ -78,8 +85,11 @@ class TestResourceStoreResult:
 
         r = ZeroDBResource(api_key="k", project_id="p")
         r.store_result({"x": 1})
+        url = session.post.call_args[0][0]
+        assert url.endswith("/database/tables/dagster_results/rows")
         body = session.post.call_args[1]["json"]
-        assert body["table"] == "dagster_results"
+        # Refs #11353: the real row schema nests fields under `row_data`.
+        assert body["row_data"]["x"] == 1
 
 
 class TestResourceQueryTable:
@@ -93,8 +103,17 @@ class TestResourceQueryTable:
         session.post.return_value = mock_resp
 
         r = ZeroDBResource(api_key="k", project_id="p")
-        rows = r.query_table("my_table", filters=[{"column": "id", "op": "eq", "value": 1}])
+        rows = r.query_table("my_table", filters={"id": {"$eq": 1}})
         assert len(rows) == 2
+
+        url = session.post.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/p/database/"
+            "tables/my_table/query"
+        )
+        assert "/api/v1/public/" not in url
+        body = session.post.call_args[1]["json"]
+        assert body["filter"] == {"id": {"$eq": 1}}
 
     @patch("zerodb_dagster.resource.requests.Session")
     def test_query_table_data_fallback(self, MockSession):
