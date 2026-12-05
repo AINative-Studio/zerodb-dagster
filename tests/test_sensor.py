@@ -200,8 +200,26 @@ class TestPolling:
         assert len(events) == 1
         assert events[0].event_id == "e-list"
 
-    def test_poll_sends_after_param(self, sensor, mock_session):
-        sensor._last_event_id = "prev-cursor"
+    def test_poll_uses_project_scoped_url(self, sensor, mock_session):
+        """Refs #11353: events must be listed from the project-scoped
+        route — the flat /api/v1/public/events route does not exist."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"events": []}
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.get.return_value = mock_resp
+
+        sensor.poll()
+        url = mock_session.get.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/events"
+        )
+        assert "/api/v1/public/" not in url
+        assert not url.endswith("/stream")
+
+    def test_poll_sends_topic_param(self, sensor, mock_session):
+        """Refs #11353: the real events API filters by `topic`, not
+        `event_type`, and has no cursor-based `after` param."""
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"events": []}
         mock_resp.raise_for_status = MagicMock()
@@ -209,7 +227,9 @@ class TestPolling:
 
         sensor.poll()
         params = mock_session.get.call_args[1]["params"]
-        assert params["after"] == "prev-cursor"
+        assert params["topic"] == "zerodb.table.row_inserted"
+        assert "event_type" not in params
+        assert "after" not in params
 
     def test_poll_multiple_updates_cursor_to_last(self, sensor, mock_session):
         mock_resp = MagicMock()

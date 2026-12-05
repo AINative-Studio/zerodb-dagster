@@ -86,8 +86,10 @@ class ZeroDBResource:
 
         session = self.get_client()
         resp = session.post(
-            f"{self._base_url}/api/v1/public/tables/insert",
-            json={"table": table, "rows": [row]},
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{table}/rows",
+            # The real row schema nests stored fields under `row_data` --
+            # Refs #11353.
+            json={"row_data": row},
         )
         resp.raise_for_status()
         return resp.json()
@@ -97,19 +99,20 @@ class ZeroDBResource:
 
         Args:
             table: Table name.
-            filters: List of filter dicts.
+            filters: MongoDB-style filter dict, e.g. {"col": {"$eq": "x"}}
+                (matches the real tables/{table}/query API's `filter` body).
             limit: Max rows.
 
         Returns:
             list of row dicts.
         """
-        body = {"table": table, "limit": limit}
+        body = {"limit": limit}
         if filters:
-            body["filters"] = filters
+            body["filter"] = filters
 
         session = self.get_client()
         resp = session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{table}/query",
             json=body,
         )
         resp.raise_for_status()

@@ -133,7 +133,13 @@ class ZeroDBSensor:
             "X-Project-ID": self._project_id,
         })
 
-        self._events_url = f"{self._base_url}/api/v1/public/events"
+        # Project-scoped — Refs #11353. The flat /api/v1/public/events route
+        # does not exist; the real route is
+        # /api/v1/projects/{project_id}/database/events (list supports
+        # topic/skip/limit only -- no cursor-based "after" streaming).
+        self._events_url = (
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/events"
+        )
 
     @property
     def event_type(self):
@@ -178,18 +184,23 @@ class ZeroDBSensor:
     def poll(self):
         """Fetch new events from ZeroDB event stream.
 
+        The real events API (Refs #11353) lists by `topic`, paginated with
+        `skip`/`limit` only -- there is no cursor-based "after" streaming and
+        no `/stream` sub-route. This polls the head of the topic's event
+        list each time; `_last_event_id` is still tracked for dedup by
+        callers but is no longer sent to the API.
+
         Returns:
             list of ZeroDBEvent objects.
         """
         params = {
-            "event_type": self._event_type,
+            "topic": self._event_type,
+            "skip": 0,
             "limit": self._batch_size,
         }
-        if self._last_event_id:
-            params["after"] = self._last_event_id
 
         try:
-            resp = self._session.get(f"{self._events_url}/stream", params=params)
+            resp = self._session.get(self._events_url, params=params)
             resp.raise_for_status()
             result = resp.json()
 

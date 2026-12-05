@@ -111,11 +111,17 @@ class TestHandleOutput:
         result = io_mgr.handle_output(ctx, {"status": "done", "count": 42})
         assert result == {"inserted": 1}
 
+        url = mock_session.post.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/dagster_io/rows"
+        )
+        assert "/api/v1/public/" not in url
+
         body = mock_session.post.call_args[1]["json"]
-        assert body["table"] == "dagster_io"
-        assert body["rows"][0]["asset_key"] == "my_asset"
-        assert json.loads(body["rows"][0]["content"]) == {"status": "done", "count": 42}
-        assert body["rows"][0]["content_type"] == "dict"
+        assert body["row_data"]["asset_key"] == "my_asset"
+        assert json.loads(body["row_data"]["content"]) == {"status": "done", "count": 42}
+        assert body["row_data"]["content_type"] == "dict"
 
     def test_handle_string(self, io_mgr, mock_session):
         mock_resp = MagicMock()
@@ -126,8 +132,8 @@ class TestHandleOutput:
         ctx = _make_context(asset_key=_make_asset_key(["text_asset"]))
         io_mgr.handle_output(ctx, "hello world")
         body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "hello world"
-        assert body["rows"][0]["content_type"] == "str"
+        assert body["row_data"]["content"] == "hello world"
+        assert body["row_data"]["content_type"] == "str"
 
     def test_handle_bytes(self, io_mgr, mock_session):
         mock_resp = MagicMock()
@@ -138,8 +144,8 @@ class TestHandleOutput:
         ctx = _make_context(asset_key=_make_asset_key(["bin"]))
         io_mgr.handle_output(ctx, b"raw data")
         body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "raw data"
-        assert body["rows"][0]["content_type"] == "bytes"
+        assert body["row_data"]["content"] == "raw data"
+        assert body["row_data"]["content_type"] == "bytes"
 
     def test_handle_list(self, io_mgr, mock_session):
         mock_resp = MagicMock()
@@ -150,8 +156,8 @@ class TestHandleOutput:
         ctx = _make_context(asset_key=_make_asset_key(["list_asset"]))
         io_mgr.handle_output(ctx, [1, 2, 3])
         body = mock_session.post.call_args[1]["json"]
-        assert json.loads(body["rows"][0]["content"]) == [1, 2, 3]
-        assert body["rows"][0]["content_type"] == "list"
+        assert json.loads(body["row_data"]["content"]) == [1, 2, 3]
+        assert body["row_data"]["content_type"] == "list"
 
     def test_handle_int(self, io_mgr, mock_session):
         mock_resp = MagicMock()
@@ -162,8 +168,8 @@ class TestHandleOutput:
         ctx = _make_context(asset_key=_make_asset_key(["num"]))
         io_mgr.handle_output(ctx, 42)
         body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "42"
-        assert body["rows"][0]["content_type"] == "int"
+        assert body["row_data"]["content"] == "42"
+        assert body["row_data"]["content_type"] == "int"
 
     def test_handle_raises_on_http_error(self, io_mgr, mock_session):
         import requests
@@ -185,6 +191,35 @@ class TestLoadInput:
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
             "rows": [{"asset_key": "a", "content": '{"status": "done"}', "content_type": "dict"}]
+        }
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.post.return_value = mock_resp
+
+        ctx = _make_context(asset_key=_make_asset_key(["a"]))
+        result = io_mgr.load_input(ctx)
+        assert result == {"status": "done"}
+
+        url = mock_session.post.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/dagster_io/query"
+        )
+        assert "/api/v1/public/" not in url
+        body = mock_session.post.call_args[1]["json"]
+        assert body["filter"] == {"asset_key": {"$eq": "a"}}
+
+    def test_load_dict_with_real_row_data_shape(self, io_mgr, mock_session):
+        """Refs #11353: the real API nests fields under `row_data`."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {
+            "data": [{
+                "row_id": "r1",
+                "row_data": {
+                    "asset_key": "a",
+                    "content": '{"status": "done"}',
+                    "content_type": "dict",
+                },
+            }]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
@@ -278,12 +313,19 @@ class TestDeleteAsset:
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"deleted": 1}
         mock_resp.raise_for_status = MagicMock()
-        mock_session.post.return_value = mock_resp
+        mock_session.request.return_value = mock_resp
 
         result = io_mgr.delete_asset("my_asset")
         assert result == {"deleted": 1}
-        body = mock_session.post.call_args[1]["json"]
-        assert body["filters"][0]["value"] == "my_asset"
+
+        args, kwargs = mock_session.request.call_args
+        assert args[0] == "DELETE"
+        assert args[1] == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/dagster_io/rows/bulk"
+        )
+        assert "/api/v1/public/" not in args[1]
+        assert kwargs["json"]["filter"] == {"asset_key": {"$eq": "my_asset"}}
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +337,28 @@ class TestListAssets:
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
             "rows": [{"asset_key": "a"}, {"asset_key": "b"}]
+        }
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.post.return_value = mock_resp
+
+        assets = io_mgr.list_assets()
+        assert assets == ["a", "b"]
+
+        url = mock_session.post.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/dagster_io/query"
+        )
+        assert "/api/v1/public/" not in url
+
+    def test_list_with_real_row_data_shape(self, io_mgr, mock_session):
+        """Refs #11353: the real API nests fields under `row_data`."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {
+            "data": [
+                {"row_id": "r1", "row_data": {"asset_key": "a"}},
+                {"row_id": "r2", "row_data": {"asset_key": "b"}},
+            ]
         }
         mock_resp.raise_for_status = MagicMock()
         mock_session.post.return_value = mock_resp
